@@ -1,0 +1,1486 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#4a7dff">
+  <title>To-Do Tracker</title>
+  <script>
+    // Set the theme before the page paints, so there is no flash of the wrong colors.
+    // A saved choice wins; otherwise follow the system setting.
+    (function () {
+      var saved = null;
+      try { saved = localStorage.getItem("todos.theme.v1"); } catch (e) {}
+      var dark = saved ? saved === "dark"
+        : !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+      document.documentElement.dataset.theme = dark ? "dark" : "light";
+    })();
+  </script>
+  <style>
+    /* Colors. Light values are the default; [data-theme="dark"] overrides them. */
+    :root {
+      color-scheme: light;
+      --bg: #f4f5f7;
+      --surface: #ffffff;
+      --text: #222222;
+      --text-strong: #1d2b4f;
+      --muted: #6b7078;
+      --muted-2: #8a8f98;
+      --border: #ccd0d6;
+      --border-soft: #eceef1;
+      --hover: #f0f2f5;
+      --input-bg: #ffffff;
+      --input-text: #333333;
+      --shadow: rgba(0, 0, 0, 0.08);
+      --accent: #4a7dff;
+      --accent-hover: #3b6be0;
+      --accent-text: #ffffff;
+      --danger: #b33a3a;
+      --danger-border: #e0a3a3;
+      --danger-bg: #fdf0f0;
+      --warn: #8a5a00;
+      --warn-border: #e8d19a;
+      --warn-bg: #fff8e6;
+      --ok: #2d7a3c;
+      --ok-border: #a9d8b2;
+      --ok-bg: #f0faf2;
+      --toast-bg: #1d2b4f;
+      --toast-text: #ffffff;
+      --toast-action: #9db8ff;
+    }
+
+    [data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #121418;
+      --surface: #1c1f26;
+      --text: #e6e8ec;
+      --text-strong: #f2f4f8;
+      --muted: #9aa0ab;
+      --muted-2: #7d838e;
+      --border: #3a3f4b;
+      --border-soft: #2c313b;
+      --hover: #262b35;
+      --input-bg: #161920;
+      --input-text: #e6e8ec;
+      --shadow: rgba(0, 0, 0, 0.4);
+      --accent: #5b8cff;
+      --accent-hover: #7a9fff;
+      --accent-text: #ffffff;
+      --danger: #ff8a8a;
+      --danger-border: #6b3434;
+      --danger-bg: #3a2024;
+      --warn: #f0c060;
+      --warn-border: #6b5520;
+      --warn-bg: #33290f;
+      --ok: #7fd69a;
+      --ok-border: #2f5a3a;
+      --ok-bg: #17301f;
+      --toast-bg: #e6e8ec;
+      --toast-text: #121418;
+      --toast-action: #2f5fd0;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      justify-content: center;
+      padding: 40px 16px;
+    }
+
+    .app {
+      width: 100%;
+      max-width: 600px;
+      background: var(--surface);
+      border-radius: 10px;
+      box-shadow: 0 2px 10px var(--shadow);
+      padding: 24px;
+    }
+
+    .app-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px 12px;
+      margin-bottom: 20px;
+    }
+
+    .header-actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .theme-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 6px 8px;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 2rem;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: var(--text-strong);
+      padding-bottom: 4px;
+      border-bottom: 3px solid var(--accent);
+    }
+
+    button, select, input {
+      font: inherit;
+    }
+
+    button { cursor: pointer; }
+
+    .header-btn {
+      background: none;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 0.85rem;
+      white-space: nowrap;
+    }
+
+    .header-btn:hover:not(:disabled) { background: var(--hover); }
+    .header-btn:disabled { opacity: 0.6; cursor: default; }
+
+    /* Attention panel (overdue and due today) */
+    .reminders {
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      border-radius: 6px;
+      padding: 10px 12px;
+      margin-bottom: 16px;
+      color: var(--warn);
+    }
+
+    .reminders-title {
+      margin: 0 0 4px;
+      font-weight: 600;
+      font-size: 0.9rem;
+    }
+
+    .reminders li {
+      display: block;
+      padding: 2px 0;
+      border: none;
+      font-size: 0.9rem;
+    }
+
+    /* Add form */
+    .add-form {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 20px;
+    }
+
+    .add-form input[type="text"] {
+      flex: 1 1 200px;
+      min-width: 0;
+      padding: 10px 12px;
+      font-size: 1rem;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--input-bg);
+      color: var(--input-text);
+    }
+
+    .add-form input[type="text"]:focus {
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
+    }
+
+    .add-form .date-input {
+      padding: 9px 8px;
+    }
+
+    .add-btn {
+      padding: 10px 16px;
+      background: var(--accent);
+      color: var(--accent-text);
+      border: none;
+      border-radius: 6px;
+      font-weight: 600;
+      flex-shrink: 0;
+    }
+
+    .add-btn:hover { background: var(--accent-hover); }
+
+    /* Priority selector */
+    .priority {
+      padding: 4px 6px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--input-bg);
+      font-size: 0.9rem;
+      flex-shrink: 0;
+    }
+
+    .priority-high   { color: var(--danger); border-color: var(--danger-border); background: var(--danger-bg); }
+    .priority-medium { color: var(--warn);   border-color: var(--warn-border);   background: var(--warn-bg); }
+    .priority-low    { color: var(--ok);     border-color: var(--ok-border);     background: var(--ok-bg); }
+
+    /* Deadline (date) inputs */
+    .date-input {
+      padding: 4px 6px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--input-bg);
+      color: var(--input-text);
+      font-size: 0.9rem;
+      flex-shrink: 0;
+    }
+
+    .due-overdue { color: var(--danger); border-color: var(--danger-border); background: var(--danger-bg); }
+    .due-today   { color: var(--warn);   border-color: var(--warn-border);   background: var(--warn-bg); }
+
+    .due-group {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+
+    .due-clear {
+      background: none;
+      border: none;
+      color: var(--muted-2);
+      font-size: 1rem;
+      line-height: 1;
+      padding: 4px 6px;
+      border-radius: 6px;
+    }
+
+    .due-clear:hover { background: var(--hover); color: var(--text); }
+
+    /* Recurring tasks: repeat select on each row, and the label on open repeating rows */
+    .repeat-select {
+      padding: 4px 6px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--input-bg);
+      color: var(--input-text);
+      font-size: 0.9rem;
+      flex-shrink: 0;
+    }
+
+    .repeat-label {
+      color: var(--muted);
+      font-size: 0.85rem;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    /* Tabs */
+    .tabs {
+      display: flex;
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+
+    .tab {
+      background: none;
+      border: none;
+      padding: 8px 12px;
+      border-radius: 6px;
+      color: var(--muted);
+      font-weight: 600;
+    }
+
+    .tab:hover { background: var(--hover); }
+
+    .tab.active {
+      background: var(--accent);
+      color: var(--accent-text);
+    }
+
+    /* Search */
+    .search-input {
+      width: 100%;
+      padding: 8px 12px;
+      font-size: 0.95rem;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--input-bg);
+      color: var(--input-text);
+    }
+
+    .search-input:focus {
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
+    }
+
+    /* Sections */
+    section h2 {
+      font-size: 0.85rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      margin: 20px 0 6px;
+    }
+
+    ul {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+    }
+
+    li {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      padding: 12px 4px;
+      border-bottom: 1px solid var(--border-soft);
+    }
+
+    li:last-child { border-bottom: none; }
+
+    .status {
+      width: 20px;
+      height: 20px;
+      flex-shrink: 0;
+      cursor: pointer;
+      accent-color: var(--accent);
+    }
+
+    .task-text {
+      flex: 1 1 160px;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    li.done .task-text {
+      text-decoration: line-through;
+      color: var(--muted-2);
+    }
+
+    .delete-btn {
+      background: none;
+      border: 1px solid var(--danger-border);
+      color: var(--danger);
+      border-radius: 6px;
+      padding: 4px 10px;
+      flex-shrink: 0;
+    }
+
+    .delete-btn:hover { background: var(--danger-bg); }
+
+    /* Keyboard focus on a task row (rows get tabindex="-1") */
+    li[data-task-id]:focus { outline: none; }
+
+    li[data-task-id]:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+      border-radius: 4px;
+    }
+
+    /* Keyboard shortcut help dialog */
+    .help-dialog {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--surface);
+      color: var(--text);
+      padding: 20px 24px;
+      width: min(420px, calc(100% - 32px));
+      box-shadow: 0 4px 20px var(--shadow);
+    }
+
+    .help-dialog::backdrop { background: rgba(0, 0, 0, 0.4); }
+
+    .help-dialog h2 {
+      margin: 0 0 14px;
+      font-size: 1.1rem;
+      color: var(--text-strong);
+    }
+
+    .help-list {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 8px 16px;
+      align-items: center;
+      margin: 0 0 18px;
+    }
+
+    .help-list dt { white-space: nowrap; }
+
+    .help-list dd {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+
+    kbd {
+      font-family: ui-monospace, Menlo, Consolas, monospace;
+      font-size: 0.85rem;
+      padding: 2px 6px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: var(--hover);
+      color: var(--text);
+    }
+
+    .help-close { float: right; }
+
+    /* Undo toast (kept above .hidden in the file so .hidden still wins) */
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 24px;
+      transform: translateX(-50%);
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      max-width: calc(100% - 32px);
+      padding: 10px 14px;
+      background: var(--toast-bg);
+      color: var(--toast-text);
+      border-radius: 8px;
+      box-shadow: 0 4px 14px var(--shadow);
+      font-size: 0.95rem;
+      z-index: 10;
+    }
+
+    .toast-undo {
+      background: none;
+      border: none;
+      color: var(--toast-action);
+      font-weight: 600;
+      padding: 4px 8px;
+      border-radius: 6px;
+    }
+
+    .toast-undo:hover { background: var(--hover); }
+
+    .empty {
+      color: var(--muted-2);
+      padding: 8px 4px;
+      margin: 0;
+    }
+
+    /* Backup (export and import) */
+    .backup-message {
+      margin: 0 0 16px;
+      padding: 8px 12px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 0.9rem;
+      color: var(--text);
+    }
+
+    .backup-message.error {
+      color: var(--danger);
+      border-color: var(--danger-border);
+      background: var(--danger-bg);
+    }
+
+    .backup-message.ok {
+      color: var(--ok);
+      border-color: var(--ok-border);
+      background: var(--ok-bg);
+    }
+
+    .import-summary {
+      margin: 0 0 18px;
+      color: var(--muted);
+    }
+
+    .dialog-actions {
+      display: flex;
+      gap: 8px;
+      justify-content: flex-end;
+      flex-wrap: wrap;
+    }
+
+    .dialog-actions button:disabled { opacity: 0.5; cursor: default; }
+
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <header class="app-header">
+      <h1>To-Do Tracker</h1>
+      <div class="header-actions">
+        <button type="button" class="header-btn" id="export-btn">Export</button>
+        <button type="button" class="header-btn" id="import-btn">Import</button>
+        <button type="button" class="header-btn" id="install-btn" hidden>Install app</button>
+        <button type="button" class="header-btn" id="notify-btn" hidden>Enable notifications</button>
+        <button type="button" class="header-btn theme-btn" id="theme-btn" aria-label="Switch to dark mode" title="Switch to dark mode"></button>
+      </div>
+    </header>
+    <input type="file" id="import-file" accept=".json,application/json" hidden>
+    <p class="backup-message hidden" id="backup-message" role="status"></p>
+
+    <div class="reminders hidden" id="reminders">
+      <p class="reminders-title" id="reminders-title">Needs attention</p>
+      <ul id="reminders-list"></ul>
+    </div>
+
+    <form class="add-form" id="add-form">
+      <input type="text" id="task-input" placeholder="What needs doing?" maxlength="200" autocomplete="off">
+      <input type="date" id="add-due" class="date-input" aria-label="Deadline (optional)" title="Deadline (optional)">
+      <select id="add-priority" class="priority priority-medium" aria-label="Priority">
+        <option value="low">Low</option>
+        <option value="medium" selected>Medium</option>
+        <option value="high">High</option>
+      </select>
+      <button type="submit" class="add-btn">Add</button>
+    </form>
+
+    <nav class="tabs" id="tabs">
+      <button type="button" class="tab active" data-view="all">All</button>
+      <button type="button" class="tab" data-view="inprogress">In Progress</button>
+      <button type="button" class="tab" data-view="completed">Completed</button>
+    </nav>
+
+    <input type="search" id="search-input" class="search-input" placeholder="Search tasks..." aria-label="Search tasks" autocomplete="off">
+
+    <section id="sec-progress">
+      <h2 id="heading-progress">In Progress</h2>
+      <ul id="list-progress"></ul>
+      <p class="empty" id="empty-progress">No tasks in progress.</p>
+    </section>
+
+    <section id="sec-done">
+      <h2 id="heading-done">Completed</h2>
+      <ul id="list-done"></ul>
+      <p class="empty" id="empty-done">Nothing completed yet.</p>
+    </section>
+  </main>
+
+  <div id="toast" role="status" aria-live="polite" class="toast hidden">
+    <span id="toast-text"></span>
+    <button type="button" class="toast-undo" id="toast-undo">Undo</button>
+  </div>
+
+  <dialog id="import-dialog" class="help-dialog import-dialog" aria-labelledby="import-title">
+    <h2 id="import-title">Import tasks</h2>
+    <p class="import-summary" id="import-summary"></p>
+    <div class="dialog-actions">
+      <button type="button" class="header-btn" id="import-cancel">Cancel</button>
+      <button type="button" class="delete-btn" id="import-replace">Replace all</button>
+      <button type="button" class="add-btn" id="import-merge">Merge</button>
+    </div>
+  </dialog>
+
+  <dialog id="help-dialog" class="help-dialog" aria-labelledby="help-title">
+    <h2 id="help-title">Keyboard shortcuts</h2>
+    <dl class="help-list">
+      <dt><kbd>N</kbd></dt><dd>Focus the add box</dd>
+      <dt><kbd>/</kbd></dt><dd>Focus search</dd>
+      <dt><kbd>&uarr;</kbd> <kbd>&darr;</kbd> or <kbd>K</kbd> <kbd>J</kbd></dt><dd>Move between tasks</dd>
+      <dt><kbd>Space</kbd></dt><dd>Complete or reopen the focused task</dd>
+      <dt><kbd>Delete</kbd> or <kbd>Backspace</kbd></dt><dd>Delete the focused task (Undo is offered)</dd>
+      <dt><kbd>Esc</kbd></dt><dd>Clear search, or leave the current field</dd>
+      <dt><kbd>?</kbd></dt><dd>Show this help</dd>
+    </dl>
+    <button type="button" class="add-btn help-close" id="help-close">Close</button>
+  </dialog>
+
+  <script>
+    const STORAGE_KEY = "todos.v1";
+    const NOTIFIED_KEY = "todos.notified.v1";
+    const THEME_KEY = "todos.theme.v1";
+    const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
+    const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+    const PRIORITIES = {
+      high:   { label: "High",   rank: 0 },
+      medium: { label: "Medium", rank: 1 },
+      low:    { label: "Low",    rank: 2 }
+    };
+    // Recurring task options. A task with no repeat stores repeat as null.
+    const REPEATS = {
+      daily:    "Daily",
+      weekdays: "Weekdays",
+      weekly:   "Weekly",
+      monthly:  "Monthly"
+    };
+
+    let tasks = loadTasks();
+    let currentView = "all";
+    let searchQuery = "";
+    let renderedDay = todayStr();
+
+    const form = document.getElementById("add-form");
+    const input = document.getElementById("task-input");
+    const addDue = document.getElementById("add-due");
+    const addPriority = document.getElementById("add-priority");
+    const searchInput = document.getElementById("search-input");
+    const tabs = document.getElementById("tabs");
+    const secProgress = document.getElementById("sec-progress");
+    const secDone = document.getElementById("sec-done");
+    const listProgress = document.getElementById("list-progress");
+    const listDone = document.getElementById("list-done");
+    const headingProgress = document.getElementById("heading-progress");
+    const headingDone = document.getElementById("heading-done");
+    const emptyProgress = document.getElementById("empty-progress");
+    const emptyDone = document.getElementById("empty-done");
+    const reminders = document.getElementById("reminders");
+    const remindersTitle = document.getElementById("reminders-title");
+    const remindersList = document.getElementById("reminders-list");
+    const notifyBtn = document.getElementById("notify-btn");
+    const themeBtn = document.getElementById("theme-btn");
+    const toast = document.getElementById("toast");
+    const toastText = document.getElementById("toast-text");
+    const toastUndo = document.getElementById("toast-undo");
+    const helpDialog = document.getElementById("help-dialog");
+    const helpClose = document.getElementById("help-close");
+
+    // Shared by loadTasks() and import. Returns a normalized task, or null if the entry is not a task.
+    function normalizeTask(t) {
+      if (!t || typeof t !== "object") return null;
+      if (typeof t.id !== "string" || typeof t.text !== "string" ||
+          typeof t.done !== "boolean" || typeof t.createdAt !== "number") return null;
+      return {
+        ...t,
+        priority: Object.prototype.hasOwnProperty.call(PRIORITIES, t.priority) ? t.priority : "medium",
+        due: typeof t.due === "string" && DATE_RE.test(t.due) ? t.due : null,
+        repeat: typeof t.repeat === "string" && Object.prototype.hasOwnProperty.call(REPEATS, t.repeat) ? t.repeat : null
+      };
+    }
+
+    function loadTasks() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [];
+        return parsed.map(normalizeTask).filter(t => t !== null);
+      } catch (err) {
+        return [];
+      }
+    }
+
+    function saveTasks() {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(tasks));
+    }
+
+    function makeId() {
+      if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+      return Date.now().toString(36) + Math.random().toString(36).slice(2);
+    }
+
+    // Local calendar date as "YYYY-MM-DD" (matches the date input's value format)
+    function todayStr() {
+      const d = new Date();
+      const pad = n => String(n).padStart(2, "0");
+      return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+    }
+
+    // "overdue" | "today" | "later" | null (no deadline, or already completed)
+    function dueState(task) {
+      if (!task.due || task.done) return null;
+      const today = todayStr();
+      if (task.due < today) return "overdue";
+      if (task.due === today) return "today";
+      return "later";
+    }
+
+    // ---- Recurring tasks ----
+
+    // Date math is done in UTC on "YYYY-MM-DD" values, so time zones and DST changes never shift a date.
+    function dayFromStr(str) {
+      const parts = str.split("-").map(Number);
+      return new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+    }
+
+    function strFromDay(date) {
+      const pad = n => String(n).padStart(2, "0");
+      return date.getUTCFullYear() + "-" + pad(date.getUTCMonth() + 1) + "-" + pad(date.getUTCDate());
+    }
+
+    // One occurrence after `date`. Weekdays skip Saturday and Sunday.
+    // Monthly keeps the day of the date it steps from, clamped to the last day of a short month.
+    // KNOWN LIMIT: the original day of month is not stored, so Feb 28 steps to Mar 28, not Mar 31.
+    function stepDay(date, repeat) {
+      const y = date.getUTCFullYear();
+      const m = date.getUTCMonth();
+      const d = date.getUTCDate();
+      if (repeat === "weekly") return new Date(Date.UTC(y, m, d + 7));
+      if (repeat === "monthly") {
+        const lastDay = new Date(Date.UTC(y, m + 2, 0)).getUTCDate();
+        return new Date(Date.UTC(y, m + 1, Math.min(d, lastDay)));
+      }
+      if (repeat === "weekdays") {
+        const next = new Date(Date.UTC(y, m, d + 1));
+        while (next.getUTCDay() === 0 || next.getUTCDay() === 6) next.setUTCDate(next.getUTCDate() + 1);
+        return next;
+      }
+      return new Date(Date.UTC(y, m, d + 1)); // daily
+    }
+
+    // Next occurrence after dueStr (today when there is no deadline). If that is still before today,
+    // keep stepping until it is today or later, so one completion never leaves the successor overdue.
+    function nextDue(dueStr, repeat) {
+      const today = dayFromStr(todayStr()).getTime();
+      let cur = dayFromStr(dueStr || todayStr());
+      do {
+        cur = stepDay(cur, repeat);
+      } while (cur.getTime() < today);
+      return strFromDay(cur);
+    }
+
+    function sortTasks(list) {
+      return [...list].sort((a, b) =>
+        PRIORITIES[a.priority].rank - PRIORITIES[b.priority].rank ||
+        a.createdAt - b.createdAt
+      );
+    }
+
+    function setPriorityClass(select, priority) {
+      select.className = "priority priority-" + priority;
+    }
+
+    // The next occurrence of a recurring task. Only text, priority, and repeat carry over.
+    function makeSuccessor(task) {
+      return {
+        id: makeId(),
+        text: task.text,
+        priority: task.priority,
+        due: nextDue(task.due, task.repeat),
+        done: false,
+        repeat: task.repeat,
+        createdAt: Date.now()
+      };
+    }
+
+    // Shared by the checkbox and the Space shortcut. Goes through the undo toast.
+    // Completing a recurring task keeps the finished occurrence (repeat cleared) and adds its successor to In Progress.
+    function toggleTask(id) {
+      const task = tasks.find(t => t.id === id);
+      if (!task) return;
+      const index = tasks.indexOf(task);
+      const snapshot = { ...task };
+      task.done = !task.done;
+      let spawnedId = null;
+      if (task.done && task.repeat) {
+        const successor = makeSuccessor(task);
+        task.repeat = null;
+        tasks.push(successor);
+        spawnedId = successor.id;
+      }
+      saveTasks();
+      showToast(task.done ? "Marked completed." : "Marked in progress.",
+        { kind: "toggle", task: snapshot, index: index, spawnedId: spawnedId });
+      render();
+    }
+
+    // Shared by the Delete button and the Delete/Backspace shortcut. Goes through the undo toast.
+    function deleteTask(id) {
+      const index = tasks.findIndex(t => t.id === id);
+      if (index === -1) return;
+      const snapshot = { ...tasks[index] };
+      tasks.splice(index, 1);
+      saveTasks();
+      showToast("Task deleted.", { kind: "delete", task: snapshot, index: index });
+      render();
+    }
+
+    function buildRow(task) {
+      const li = document.createElement("li");
+      if (task.done) li.classList.add("done");
+      li.tabIndex = -1;
+      li.dataset.taskId = task.id;
+
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.className = "status";
+      checkbox.checked = task.done;
+      checkbox.title = task.done ? "Mark as in progress" : "Mark as completed";
+      checkbox.addEventListener("change", () => toggleTask(task.id));
+
+      const text = document.createElement("span");
+      text.className = "task-text";
+      text.textContent = task.text;
+
+      const dueGroup = document.createElement("span");
+      dueGroup.className = "due-group";
+
+      const dueInput = document.createElement("input");
+      dueInput.type = "date";
+      dueInput.className = "date-input";
+      dueInput.setAttribute("aria-label", "Deadline");
+      dueInput.title = "Deadline";
+      dueInput.value = task.due || "";
+      const state = dueState(task);
+      if (state === "overdue") dueInput.classList.add("due-overdue");
+      if (state === "today") dueInput.classList.add("due-today");
+      dueInput.addEventListener("change", () => {
+        task.due = dueInput.value || null;
+        saveTasks();
+        forgetUndo();
+        render();
+      });
+      dueGroup.appendChild(dueInput);
+
+      if (task.due) {
+        const clear = document.createElement("button");
+        clear.type = "button";
+        clear.className = "due-clear";
+        clear.textContent = "×";
+        clear.title = "Remove deadline";
+        clear.setAttribute("aria-label", "Remove deadline");
+        clear.addEventListener("click", () => {
+          task.due = null;
+          saveTasks();
+          forgetUndo();
+          render();
+        });
+        dueGroup.appendChild(clear);
+      }
+
+      // Changing the repeat saves and re-renders; it creates nothing by itself.
+      const repeatSel = document.createElement("select");
+      repeatSel.className = "repeat-select";
+      repeatSel.setAttribute("aria-label", "Repeat");
+      repeatSel.title = "Repeat";
+      const noRepeat = document.createElement("option");
+      noRepeat.value = "";
+      noRepeat.textContent = "No repeat";
+      repeatSel.appendChild(noRepeat);
+      Object.keys(REPEATS).forEach(key => {
+        const opt = document.createElement("option");
+        opt.value = key;
+        opt.textContent = REPEATS[key];
+        repeatSel.appendChild(opt);
+      });
+      repeatSel.value = task.repeat || "";
+      repeatSel.addEventListener("change", () => {
+        task.repeat = repeatSel.value || null;
+        saveTasks();
+        forgetUndo();
+        render();
+      });
+
+      const priority = document.createElement("select");
+      priority.setAttribute("aria-label", "Priority");
+      setPriorityClass(priority, task.priority);
+      Object.keys(PRIORITIES).forEach(key => {
+        const opt = document.createElement("option");
+        opt.value = key;
+        opt.textContent = PRIORITIES[key].label;
+        if (key === task.priority) opt.selected = true;
+        priority.appendChild(opt);
+      });
+      priority.addEventListener("change", () => {
+        task.priority = priority.value;
+        saveTasks();
+        forgetUndo();
+        render();
+      });
+
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "delete-btn";
+      del.textContent = "Delete";
+      del.addEventListener("click", () => deleteTask(task.id));
+
+      const parts = [checkbox, text];
+      if (task.repeat && !task.done) {
+        const repeatTag = document.createElement("span");
+        repeatTag.className = "repeat-label";
+        repeatTag.textContent = "↻ " + REPEATS[task.repeat];
+        parts.push(repeatTag);
+      }
+      parts.push(dueGroup, repeatSel, priority, del);
+      li.append(...parts);
+      return li;
+    }
+
+    // True while render() rebuilds the lists. Chrome fires focusout on the removed row during that time.
+    let rendering = false;
+
+    function render() {
+      rendering = true;
+      try {
+        const visible = tasks.filter(t =>
+          !searchQuery || t.text.toLowerCase().includes(searchQuery)
+        );
+        const inProgress = sortTasks(visible.filter(t => !t.done));
+        const completed = sortTasks(visible.filter(t => t.done));
+
+        listProgress.innerHTML = "";
+        inProgress.forEach(task => listProgress.appendChild(buildRow(task)));
+
+        listDone.innerHTML = "";
+        completed.forEach(task => listDone.appendChild(buildRow(task)));
+
+        headingProgress.textContent = "In Progress (" + inProgress.length + ")";
+        headingDone.textContent = "Completed (" + completed.length + ")";
+        emptyProgress.textContent = searchQuery ? "No matching tasks in progress." : "No tasks in progress.";
+        emptyDone.textContent = searchQuery ? "No matching completed tasks." : "Nothing completed yet.";
+        emptyProgress.style.display = inProgress.length === 0 ? "block" : "none";
+        emptyDone.style.display = completed.length === 0 ? "block" : "none";
+
+        secProgress.classList.toggle("hidden", currentView === "completed");
+        secDone.classList.toggle("hidden", currentView === "inprogress");
+
+        tabs.querySelectorAll(".tab").forEach(btn => {
+          btn.classList.toggle("active", btn.dataset.view === currentView);
+        });
+
+        renderedDay = todayStr();
+        checkDeadlines();
+        restoreRowFocus();
+      } finally {
+        rendering = false;
+      }
+    }
+
+    // ---- Undo ----
+
+    // Only the latest action is kept, in memory only (lost on reload).
+    // { kind: "delete" | "toggle", task: copy before the change, index: position in tasks,
+    //   spawnedId: id of the successor a recurring completion created, or null }
+    const UNDO_MS = 5000;
+    let lastAction = null;
+    let toastTimer = null;
+
+    function showToast(message, action) {
+      lastAction = action;
+      toastText.textContent = message;
+      toast.classList.remove("hidden");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        toastTimer = null;
+        // Keep the toast while Undo has keyboard focus; focusout hides it later.
+        if (!toast.contains(document.activeElement)) hideToast();
+      }, UNDO_MS);
+    }
+
+    function hideToast() {
+      clearTimeout(toastTimer);
+      toastTimer = null;
+      lastAction = null;
+      toast.classList.add("hidden");
+    }
+
+    // Any other data change (add, priority, deadline) counts as a newer action,
+    // so the earlier delete or toggle can no longer be undone safely.
+    function forgetUndo() {
+      hideToast();
+    }
+
+    function undoLast() {
+      const action = lastAction;
+      if (!action) return;
+      hideToast();
+      if (action.kind === "delete") {
+        tasks.splice(Math.min(action.index, tasks.length), 0, action.task);
+      } else {
+        const i = tasks.findIndex(t => t.id === action.task.id);
+        if (i !== -1) tasks[i] = action.task;
+        // Remove the successor that this completion created, so the undo is exact.
+        if (action.spawnedId) {
+          const s = tasks.findIndex(t => t.id === action.spawnedId);
+          if (s !== -1) tasks.splice(s, 1);
+        }
+      }
+      saveTasks();
+      render();
+    }
+
+    toastUndo.addEventListener("click", undoLast);
+
+    toast.addEventListener("focusout", event => {
+      if (toastTimer === null && !toast.contains(event.relatedTarget)) hideToast();
+    });
+
+    // ---- Backup (export and import) ----
+
+    const exportBtn = document.getElementById("export-btn");
+    const importBtn = document.getElementById("import-btn");
+    const importFile = document.getElementById("import-file");
+    const importDialog = document.getElementById("import-dialog");
+    const importSummary = document.getElementById("import-summary");
+    const importMerge = document.getElementById("import-merge");
+    const importReplace = document.getElementById("import-replace");
+    const importCancel = document.getElementById("import-cancel");
+    const backupMessage = document.getElementById("backup-message");
+
+    // The parsed file waiting for the user's choice: { valid: normalized tasks, total: count in the file }.
+    let pendingImport = null;
+
+    function showBackupMessage(text, isError) {
+      backupMessage.textContent = text;
+      backupMessage.classList.toggle("error", isError);
+      backupMessage.classList.toggle("ok", !isError);
+      backupMessage.classList.remove("hidden");
+    }
+
+    function hideBackupMessage() {
+      backupMessage.textContent = "";
+      backupMessage.classList.add("hidden");
+    }
+
+    function exportBackup() {
+      const backup = {
+        app: "todo-tracker",
+        version: 2,
+        exportedAt: new Date().toISOString(),
+        tasks: tasks
+      };
+      const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "todo-backup-" + todayStr() + ".json";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    // Import is stricter than loadTasks(): the text must be non-empty after trimming and at most 200 characters.
+    function importableTask(raw) {
+      const t = normalizeTask(raw);
+      if (!t) return null;
+      const text = t.text.trim();
+      if (!text || text.length > 200) return null;
+      return { ...t, text: text };
+    }
+
+    async function handleImportFile(file) {
+      hideBackupMessage();
+      if (file.size > MAX_IMPORT_BYTES) {
+        showBackupMessage("This file is larger than 5 MB.", true);
+        return;
+      }
+
+      let raw;
+      try {
+        raw = await file.text();
+      } catch (err) {
+        showBackupMessage("This file could not be read.", true);
+        return;
+      }
+
+      let data;
+      try {
+        data = JSON.parse(raw);
+      } catch (err) {
+        showBackupMessage("This file is not valid JSON.", true);
+        return;
+      }
+
+      if (!data || typeof data !== "object" || data.app !== "todo-tracker" ||
+          typeof data.version !== "number" || !Array.isArray(data.tasks)) {
+        showBackupMessage("This file is not a To-Do Tracker backup.", true);
+        return;
+      }
+      if (data.version > 2) {
+        showBackupMessage("This backup was made by a newer version of the app.", true);
+        return;
+      }
+
+      // Duplicate ids inside the file are skipped; only the first copy counts.
+      const seen = new Set();
+      const valid = [];
+      data.tasks.forEach(item => {
+        const t = importableTask(item);
+        if (!t || seen.has(t.id)) return;
+        seen.add(t.id);
+        valid.push(t);
+      });
+
+      pendingImport = { valid: valid, total: data.tasks.length };
+      importSummary.textContent = "Found " + data.tasks.length + " tasks: " +
+        valid.length + " can be imported, " + (data.tasks.length - valid.length) + " skipped.";
+      importMerge.disabled = valid.length === 0;
+      importReplace.disabled = valid.length === 0;
+      importDialog.showModal();
+    }
+
+    function applyImport(mode) {
+      if (!pendingImport) return;
+      const valid = pendingImport.valid;
+      const total = pendingImport.total;
+      let message;
+
+      if (mode === "replace") {
+        const current = tasks.length;
+        if (!confirm("Replace your " + current + " current tasks with " + valid.length +
+          " imported tasks? This cannot be undone.")) return;
+        tasks = valid.slice();
+        message = "Replaced all tasks with " + valid.length + " imported tasks, skipped " +
+          (total - valid.length) + ".";
+      } else {
+        const existing = new Set(tasks.map(t => t.id));
+        const fresh = valid.filter(t => !existing.has(t.id));
+        tasks = tasks.concat(fresh);
+        message = "Imported " + fresh.length + " tasks, skipped " + (total - fresh.length) + ".";
+      }
+
+      pendingImport = null;
+      importDialog.close();
+      forgetUndo();
+      saveTasks();
+      showBackupMessage(message, false);
+      render();
+    }
+
+    exportBtn.addEventListener("click", exportBackup);
+
+    importBtn.addEventListener("click", () => importFile.click());
+
+    importFile.addEventListener("change", async () => {
+      const file = importFile.files && importFile.files[0];
+      importFile.value = ""; // so the same file can be picked again
+      if (file) await handleImportFile(file);
+    });
+
+    importMerge.addEventListener("click", () => applyImport("merge"));
+    importReplace.addEventListener("click", () => applyImport("replace"));
+    importCancel.addEventListener("click", () => importDialog.close());
+
+    // Cancel, Esc, and a completed import all close the dialog; drop the pending data in every case.
+    importDialog.addEventListener("close", () => {
+      pendingImport = null;
+    });
+
+    // ---- Theme ----
+
+    const SUN_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>';
+    const MOON_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+
+    // Shows the icon for the mode the button will switch to.
+    function applyTheme(theme) {
+      document.documentElement.dataset.theme = theme;
+      const toDark = theme !== "dark";
+      themeBtn.innerHTML = toDark ? MOON_ICON : SUN_ICON;
+      themeBtn.title = toDark ? "Switch to dark mode" : "Switch to light mode";
+      themeBtn.setAttribute("aria-label", themeBtn.title);
+    }
+
+    themeBtn.addEventListener("click", () => {
+      const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+      applyTheme(next);
+      try {
+        localStorage.setItem(THEME_KEY, next);
+      } catch (err) {
+        // Storage can be unavailable (for example, a data: URL); the theme still applies for this visit.
+      }
+    });
+
+    // ---- Deadlines and notifications ----
+
+    function checkDeadlines() {
+      const urgent = tasks
+        .filter(t => {
+          const s = dueState(t);
+          return s === "overdue" || s === "today";
+        })
+        .sort((a, b) => a.due.localeCompare(b.due));
+
+      renderReminders(urgent);
+      notifyDue(urgent);
+    }
+
+    function renderReminders(urgent) {
+      remindersList.innerHTML = "";
+      urgent.forEach(task => {
+        const li = document.createElement("li");
+        li.textContent = (dueState(task) === "overdue" ? "Overdue: " : "Due today: ") + task.text;
+        remindersList.appendChild(li);
+      });
+      remindersTitle.textContent = "Needs attention (" + urgent.length + ")";
+      reminders.classList.toggle("hidden", urgent.length === 0);
+    }
+
+    function loadNotified() {
+      try {
+        const parsed = JSON.parse(localStorage.getItem(NOTIFIED_KEY) || "{}");
+        return parsed && typeof parsed === "object" ? parsed : {};
+      } catch (err) {
+        return {};
+      }
+    }
+
+    // Each task gets one notification per deadline date. The record is
+    // rebuilt from the current urgent list, so finished tasks drop out.
+    function notifyDue(urgent) {
+      if (!("Notification" in window) || Notification.permission !== "granted") return;
+
+      const sent = loadNotified();
+      const next = {};
+      urgent.forEach(task => {
+        next[task.id] = task.due;
+        if (sent[task.id] === task.due) return;
+        try {
+          new Notification(dueState(task) === "overdue" ? "Overdue task" : "Due today", {
+            body: task.text,
+            tag: task.id
+          });
+        } catch (err) {
+          // Some browsers refuse notifications from local files; the panel still shows the task.
+        }
+      });
+      localStorage.setItem(NOTIFIED_KEY, JSON.stringify(next));
+    }
+
+    function updateNotifyButton() {
+      if (!("Notification" in window)) {
+        notifyBtn.hidden = true;
+        return;
+      }
+      notifyBtn.hidden = false;
+      if (Notification.permission === "granted") {
+        notifyBtn.textContent = "Notifications on";
+        notifyBtn.disabled = true;
+      } else if (Notification.permission === "denied") {
+        notifyBtn.textContent = "Notifications blocked";
+        notifyBtn.disabled = true;
+      } else {
+        notifyBtn.textContent = "Enable notifications";
+        notifyBtn.disabled = false;
+      }
+    }
+
+    notifyBtn.addEventListener("click", () => {
+      Notification.requestPermission().then(() => {
+        updateNotifyButton();
+        checkDeadlines();
+      });
+    });
+
+    // ---- Keyboard shortcuts ----
+
+    // Id of the task row that has focus. Kept as an id because render() rebuilds every row.
+    let focusedTaskId = null;
+
+    document.addEventListener("focusin", event => {
+      const row = event.target instanceof Element ? event.target.closest("li[data-task-id]") : null;
+      focusedTaskId = row ? row.dataset.taskId : null;
+    });
+
+    // Focus leaving to nothing (a click on empty space, or the window losing focus) forgets the row.
+    // Rows removed by render() are no longer connected, so they do not clear it here.
+    document.addEventListener("focusout", event => {
+      if (rendering) return;
+      if (!event.relatedTarget && event.target.isConnected) focusedTaskId = null;
+    });
+
+    // Visible rows in document order: In Progress, then Completed. Hidden sections are skipped.
+    function visibleRows() {
+      return Array.from(document.querySelectorAll("li[data-task-id]"))
+        .filter(row => !row.closest(".hidden"));
+    }
+
+    // Called at the end of render(). If a row had focus and render() removed it, focus the same task again.
+    function restoreRowFocus() {
+      if (!focusedTaskId) return;
+      const active = document.activeElement;
+      if (active && active !== document.body) return;
+      const row = visibleRows().find(r => r.dataset.taskId === focusedTaskId);
+      if (row) row.focus();
+      else focusedTaskId = null;
+    }
+
+    // Fields where typing (or arrow keys) belong to the field, so shortcuts must not fire.
+    function isEditable(el) {
+      if (!(el instanceof HTMLElement)) return false;
+      if (el.isContentEditable) return true;
+      if (el.tagName === "TEXTAREA" || el.tagName === "SELECT") return true;
+      if (el.tagName === "INPUT") return !["checkbox", "radio", "button", "submit", "reset"].includes(el.type);
+      return false;
+    }
+
+    function openHelp() {
+      if (!helpDialog.open) helpDialog.showModal();
+    }
+
+    // Focus goes to the next row, else the previous row, else the add box.
+    function deleteFocusedRow(row) {
+      const rows = visibleRows();
+      const idx = rows.indexOf(row);
+      const neighbor = rows[idx + 1] || rows[idx - 1] || null;
+      focusedTaskId = neighbor ? neighbor.dataset.taskId : null;
+      deleteTask(row.dataset.taskId);
+      if (!neighbor) input.focus();
+    }
+
+    helpClose.addEventListener("click", () => helpDialog.close());
+
+    document.addEventListener("keydown", event => {
+      // While any dialog is open, shortcuts stay off; the dialog's own Esc (native close) still applies.
+      if (document.querySelector("dialog[open]") || event.isComposing) return;
+      const target = event.target;
+
+      if (event.key === "Escape") {
+        if (target === searchInput && searchInput.value) {
+          event.preventDefault();
+          searchInput.value = "";
+          searchQuery = "";
+          render();
+        }
+        if (isEditable(target)) target.blur();
+        return;
+      }
+
+      // Ctrl, Alt, and Meta combinations belong to the browser.
+      if (event.ctrlKey || event.altKey || event.metaKey) return;
+      if (isEditable(target)) return;
+
+      const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+      const row = target instanceof Element ? target.closest("li[data-task-id]") : null;
+
+      if (key === "n") {
+        event.preventDefault();
+        input.focus();
+        return;
+      }
+      if (key === "/") {
+        event.preventDefault();
+        searchInput.focus();
+        return;
+      }
+      if (key === "?") {
+        event.preventDefault();
+        openHelp();
+        return;
+      }
+
+      if (key === "ArrowDown" || key === "ArrowUp" || key === "j" || key === "k") {
+        const rows = visibleRows();
+        if (rows.length === 0) return;
+        const down = key === "ArrowDown" || key === "j";
+        const idx = row ? rows.indexOf(row) : -1;
+        let next;
+        if (idx === -1) next = down ? rows[0] : rows[rows.length - 1];
+        else next = rows[Math.min(rows.length - 1, Math.max(0, idx + (down ? 1 : -1)))];
+        event.preventDefault();
+        next.focus();
+        return;
+      }
+
+      // Space and Delete act only when the row itself has focus, not a control inside it.
+      if (row && target === row) {
+        if (key === " ") {
+          event.preventDefault();
+          toggleTask(row.dataset.taskId);
+        } else if (key === "Delete" || key === "Backspace") {
+          event.preventDefault();
+          deleteFocusedRow(row);
+        }
+      }
+    });
+
+    // ---- Events ----
+
+    tabs.addEventListener("click", event => {
+      const btn = event.target.closest(".tab");
+      if (!btn) return;
+      currentView = btn.dataset.view;
+      render();
+    });
+
+    searchInput.addEventListener("input", () => {
+      searchQuery = searchInput.value.trim().toLowerCase();
+      render();
+    });
+
+    addPriority.addEventListener("change", () => {
+      setPriorityClass(addPriority, addPriority.value);
+    });
+
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      const text = input.value.trim();
+      if (!text) return;
+
+      tasks.push({
+        id: makeId(),
+        text: text,
+        priority: addPriority.value,
+        due: addDue.value || null,
+        done: false,
+        createdAt: Date.now()
+      });
+
+      saveTasks();
+      forgetUndo();
+      input.value = "";
+      addDue.value = "";
+      input.focus();
+      render();
+    });
+
+    // Keep the day-based colors and panel current if the page stays open past midnight.
+    setInterval(() => {
+      if (todayStr() !== renderedDay) render();
+      else checkDeadlines();
+    }, 60 * 1000);
+
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) render();
+    });
+
+    applyTheme(document.documentElement.dataset.theme === "dark" ? "dark" : "light");
+    setPriorityClass(addPriority, addPriority.value);
+    updateNotifyButton();
+    render();
+  </script>
+
+  <script>
+    // ---- Installable app (PWA) ----
+    // Only over http or https. On file:// nothing here runs, so no manifest or service worker requests are made.
+    if (location.protocol === "http:" || location.protocol === "https:") {
+      const manifestLink = document.createElement("link");
+      manifestLink.rel = "manifest";
+      manifestLink.href = "manifest.json";
+      document.head.appendChild(manifestLink);
+
+      const iconLink = document.createElement("link");
+      iconLink.rel = "icon";
+      iconLink.type = "image/svg+xml";
+      iconLink.href = "icon.svg";
+      document.head.appendChild(iconLink);
+
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.register("sw.js").catch(err => {
+          console.error("Service worker registration failed:", err);
+        });
+      }
+
+      const installBtn = document.getElementById("install-btn");
+      let deferredInstallPrompt = null;
+
+      // Chromium browsers offer this event; other browsers never fire it, so the button stays hidden there.
+      window.addEventListener("beforeinstallprompt", event => {
+        event.preventDefault();
+        deferredInstallPrompt = event;
+        installBtn.hidden = false;
+      });
+
+      installBtn.addEventListener("click", async () => {
+        const promptEvent = deferredInstallPrompt;
+        if (!promptEvent) return;
+        try {
+          await promptEvent.prompt();
+          await promptEvent.userChoice;
+        } catch (err) {
+          // The prompt was refused or could not be shown; the button is hidden below either way.
+        } finally {
+          deferredInstallPrompt = null;
+          installBtn.hidden = true;
+        }
+      });
+
+      window.addEventListener("appinstalled", () => {
+        deferredInstallPrompt = null;
+        installBtn.hidden = true;
+      });
+    }
+  </script>
+</body>
+</html>

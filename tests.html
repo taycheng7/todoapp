@@ -1,0 +1,1068 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>To-Do Tracker: logic tests</title>
+  <style>
+    body { font-family: system-ui, "Segoe UI", Roboto, sans-serif; max-width: 860px; margin: 24px auto; padding: 0 16px; color: #222; background: #f4f5f7; }
+    h1 { font-size: 1.5rem; margin: 0 0 12px; }
+    .notice { background: #fff8e6; border: 1px solid #e8d19a; border-radius: 6px; padding: 10px 14px; font-size: 0.92rem; line-height: 1.45; }
+    .notice p { margin: 6px 0; }
+    .danger { background: #fdf0f0; border-color: #e0a3a3; }
+    button { font: inherit; padding: 8px 16px; border-radius: 6px; border: none; background: #4a7dff; color: #fff; font-weight: 600; cursor: pointer; }
+    button:disabled { opacity: 0.5; cursor: default; }
+    #status { margin-left: 12px; color: #555; }
+    #summary { font-weight: 600; margin: 14px 0 6px; }
+    #results { padding-left: 0; list-style: none; margin: 0; }
+    #results li { padding: 5px 8px; border-bottom: 1px solid #e3e5e9; font-size: 0.92rem; }
+    #results li.pass strong { color: #2d7a3c; }
+    #results li.fail { background: #fdf0f0; }
+    #results li.fail strong { color: #b33a3a; }
+    .why { font-family: ui-monospace, Consolas, monospace; font-size: 0.85rem; color: #b33a3a; margin-top: 3px; white-space: pre-wrap; }
+    .section-title { margin: 16px 0 2px; font-size: 0.9rem; color: #1d2b4f; }
+    /* The app frames are created off-screen by the test code. */
+  </style>
+</head>
+<body>
+  <h1>To-Do Tracker: logic tests</h1>
+
+  <div class="notice">
+    <p><strong>How to run.</strong> This page loads <code>index.html</code> in hidden frames and calls the app's own functions, so it must be served over http. It cannot run from a double-click (<code>file://</code>): the browser blocks the page from reaching the frame.</p>
+    <p>From PowerShell, in the <code>ToDo</code> folder: <code>python -m http.server 8000</code></p>
+    <p>Then open <code>http://localhost:8000/tests.html</code> and click <strong>Run tests</strong>. Stop the server with Ctrl+C when finished.</p>
+    <p><strong>Your data is kept.</strong> The app stores tasks under <code>todos.v1</code>, so while the tests run they replace <code>todos.v1</code>, <code>todos.notified.v1</code>, and <code>todos.theme.v1</code>. Your current values are first saved under <code>todos.testbackup.v1</code> and put back when the run ends. If the tab is closed mid-run, opening this page again restores them automatically.</p>
+    <p>Do not add tasks in another tab on the same <code>localhost</code> port while the tests run. Storage is shared between tabs of one origin.</p>
+    <p>Tests take about 20 seconds (two of them wait for the 5-second undo timer).</p>
+  </div>
+
+  <p style="margin-top:14px">
+    <button type="button" id="run">Run tests</button>
+    <span id="status">Not run yet.</span>
+  </p>
+  <div id="banner" class="notice danger" hidden></div>
+  <div id="summary"></div>
+  <ol id="results"></ol>
+
+  <script>
+  "use strict";
+
+  // ---------- Setup and helpers ----------
+
+  const KEYS = ["todos.v1", "todos.notified.v1", "todos.theme.v1"];
+  const BACKUP_KEY = "todos.testbackup.v1";
+  const FIXED = "2026-12-10"; // frozen "today" for deadline and recurring tests
+  const openApps = [];
+  let frameSeq = 0;
+  let results = [];
+
+  const $ = id => document.getElementById(id);
+
+  function pad(n) { return String(n).padStart(2, "0"); }
+  function todayStr() {
+    const d = new Date();
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+  }
+
+  function task(id, extra) {
+    return Object.assign({ id: id, text: "Task " + id, priority: "medium", due: null, done: false, repeat: null, createdAt: 1000 }, extra || {});
+  }
+  function stored() { return JSON.parse(localStorage.getItem("todos.v1")); }
+  function storedIds() { return stored().map(t => t.id); }
+  function listIds(doc, listId) {
+    return Array.from(doc.getElementById(listId).querySelectorAll("li[data-task-id]")).map(li => li.dataset.taskId);
+  }
+  function row(doc, id) { return doc.querySelector('li[data-task-id="' + id + '"]'); }
+  function field(app, id, sel) { return row(app.doc, id).querySelector(sel); }
+  function focusedId(app) {
+    const a = app.doc.activeElement;
+    return a && a.dataset && a.dataset.taskId ? a.dataset.taskId : null;
+  }
+  function press(app, target, key, init) {
+    const ev = new app.win.KeyboardEvent("keydown", Object.assign({ key: key, bubbles: true, cancelable: true }, init || {}));
+    target.dispatchEvent(ev);
+    return ev.defaultPrevented;
+  }
+  // Keydown aimed at the focused element, or at the document when nothing is focused.
+  function keyFocused(app, key, init) {
+    const d = app.doc;
+    const target = d.activeElement && d.activeElement !== d.body ? d.activeElement : d;
+    return press(app, target, key, init);
+  }
+  function fire(app, el, type) { el.dispatchEvent(new app.win.Event(type, { bubbles: true })); }
+  function submitAdd(app) {
+    app.doc.getElementById("add-form").dispatchEvent(new app.win.Event("submit", { bubbles: true, cancelable: true }));
+  }
+  function setSearch(app, value) {
+    const s = app.doc.getElementById("search-input");
+    s.value = value;
+    s.dispatchEvent(new app.win.Event("input"));
+  }
+  function tabs(app, view) { app.doc.querySelector('.tab[data-view="' + view + '"]').click(); }
+  function toastVisible(app) { return !app.doc.getElementById("toast").classList.contains("hidden"); }
+  function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+  function importMsg(app) { return app.doc.getElementById("backup-message"); }
+
+  function eq(actual, expected, label) {
+    const a = JSON.stringify(actual), e = JSON.stringify(expected);
+    if (a !== e) throw new Error((label ? label + ": " : "") + "expected " + e + ", got " + a);
+  }
+  function truthy(cond, label) { if (!cond) throw new Error("Check failed: " + label); }
+  // cases: [input, rep, expected]; collects every mismatch so one run shows them all.
+  function checkCases(cases, actualOf) {
+    const bad = [];
+    cases.forEach(c => {
+      const got = actualOf(c[0], c[1]);
+      if (got !== c[2]) bad.push("(" + c[0] + ", " + c[1] + ") gave " + got + ", expected " + c[2]);
+    });
+    if (bad.length) throw new Error(bad.join("; "));
+  }
+
+  // Opens index.html in a hidden same-origin frame. seed: value to store under todos.v1 first
+  // (undefined = keep current storage, used to simulate a reload). opts.day freezes "today".
+  function openApp(seed, opts) {
+    opts = opts || {};
+    if (seed !== undefined) {
+      localStorage.setItem("todos.v1", typeof seed === "string" ? seed : JSON.stringify(seed));
+      localStorage.removeItem("todos.notified.v1");
+    }
+    return new Promise((resolve, reject) => {
+      const frame = document.createElement("iframe");
+      frame.title = "App under test";
+      frame.src = "index.html?test=" + (++frameSeq) + "&t=" + Date.now(); // fresh copy, never a stale cached one
+      frame.style.cssText = "position:fixed;left:-10000px;top:0;width:900px;height:700px;border:0";
+      const timer = setTimeout(() => reject(new Error("The app frame did not load within 10 seconds.")), 10000);
+      frame.onerror = () => { clearTimeout(timer); reject(new Error("The app frame failed to load.")); };
+      frame.onload = () => {
+        clearTimeout(timer);
+        let win;
+        try {
+          win = frame.contentWindow;
+          if (typeof win.loadTasks !== "function" || typeof win.toggleTask !== "function") {
+            throw new Error("index.html loaded, but its functions are missing");
+          }
+        } catch (e) {
+          frame.remove();
+          reject(new Error("Cannot reach the app inside the test frame. " + e.message));
+          return;
+        }
+        const app = { win: win, doc: win.document, frame: frame };
+        openApps.push(app);
+        if (opts.day) {
+          freezeClock(win, opts.day);
+          win.render();
+        }
+        resolve(app);
+      };
+      document.body.appendChild(frame);
+    });
+  }
+
+  // Replaces the frame's Date so that "today" is the given YYYY-MM-DD (local noon). Only the frame is affected.
+  function freezeClock(win, day) {
+    const parts = day.split("-").map(Number);
+    const ms = new Date(parts[0], parts[1] - 1, parts[2], 12, 0, 0).getTime();
+    const RealDate = win.Date;
+    class FrozenDate extends RealDate {
+      constructor(...args) { if (args.length === 0) super(ms); else super(...args); }
+      static now() { return ms; }
+    }
+    win.Date = FrozenDate;
+  }
+
+  function closeAllApps() {
+    while (openApps.length) openApps.pop().frame.remove();
+  }
+
+  function installNotificationStub(win, log) {
+    class StubNotification {
+      constructor(title, opts) { log.push({ title: title, body: opts && opts.body }); }
+      static get permission() { return "granted"; }
+      static requestPermission() { return Promise.resolve("granted"); }
+    }
+    win.Notification = StubNotification;
+  }
+
+  // Captures what exportBackup() would download, without downloading.
+  async function captureExport(app) {
+    let blob = null;
+    let download = null;
+    app.win.URL.createObjectURL = b => { blob = b; return "blob:test"; };
+    app.win.HTMLAnchorElement.prototype.click = function () { download = this.download; };
+    app.doc.getElementById("export-btn").click();
+    if (!blob) throw new Error("Export did not create a file");
+    return { data: JSON.parse(await blob.text()), download: download };
+  }
+
+  function makeFile(content) {
+    const text = typeof content === "string" ? content : JSON.stringify(content);
+    return new File([text], "backup.json", { type: "application/json" });
+  }
+  function backupOf(tasksArr) {
+    return { app: "todo-tracker", version: 2, exportedAt: "2026-12-10T09:00:00.000Z", tasks: tasksArr };
+  }
+  async function importFile(app, file) { await app.win.handleImportFile(file); }
+
+  // ---------- Test registry ----------
+
+  const TESTS = [];
+  function T(section, name, fn) { TESTS.push({ section: section, name: name, fn: fn }); }
+
+  const S = {
+    load: "1. Loading and migration",
+    norm: "2. normalizeTask",
+    date: "3. Recurring date math",
+    sort: "4. Sorting and search",
+    add:  "5. Add, priority, deadline, delete (v1)",
+    dl:   "6. Deadlines and notifications (v1)",
+    undo: "7. Undo (11.1)",
+    keys: "8. Keyboard shortcuts (11.2)",
+    rec:  "9. Recurring tasks (11.4)",
+    bk:   "10. Backup export and import (11.3)"
+  };
+
+  // ---------- 1. Loading and migration ----------
+
+  T(S.load, "Missing priority, due, and repeat load as Medium, no deadline, no repeat", async () => {
+    const app = await openApp([{ id: "a", text: "Old task", done: false, createdAt: 1 }]);
+    const t = app.win.loadTasks()[0];
+    eq([t.priority, t.due, t.repeat], ["medium", null, null], "loadTasks()");
+    const p = app.win.eval("tasks")[0];
+    eq([p.priority, p.due, p.repeat], ["medium", null, null], "page state after load");
+  });
+
+  T(S.load, "Unknown priority becomes Medium; valid priorities are kept", async () => {
+    const app = await openApp([task("a", { priority: "urgent" }), task("b", { priority: "high" }), task("c", { priority: "low" })]);
+    eq(app.win.loadTasks().map(t => t.priority), ["medium", "high", "low"]);
+  });
+
+  T(S.load, "Invalid deadline strings load as no deadline", async () => {
+    const app = await openApp([task("a", { due: "soon" }), task("b", { due: "2026-05-01" }), task("c", { due: "2026-5-1" }), task("d", { due: 42 })]);
+    eq(app.win.loadTasks().map(t => t.due), [null, "2026-05-01", null, null]);
+  });
+
+  T(S.load, "Invalid repeat values load as no repeat", async () => {
+    const app = await openApp([task("a", { repeat: "hourly" }), task("b", { repeat: "weekly" }), task("c", { repeat: 3 })]);
+    eq(app.win.loadTasks().map(t => t.repeat), [null, "weekly", null]);
+  });
+
+  T(S.load, "Entries that are not valid tasks are skipped; valid ones are kept", async () => {
+    const app = await openApp([
+      task("a"),
+      { text: "no id", done: false, createdAt: 1 },
+      { id: "b", text: "bad done", done: "no", createdAt: 1 },
+      { id: "d", text: "no createdAt", done: false },
+      null,
+      "a string",
+      task("c", { done: true, createdAt: 2 })
+    ]);
+    eq(app.win.loadTasks().map(t => t.id), ["a", "c"]);
+  });
+
+  T(S.load, "Corrupted stored value does not crash the page", async () => {
+    const app = await openApp("{not json");
+    eq(app.win.loadTasks(), []);
+    eq(listIds(app.doc, "list-progress"), []);
+    eq(listIds(app.doc, "list-done"), []);
+  });
+
+  T(S.load, "Stored value that is not an array loads as an empty list", async () => {
+    const app = await openApp({ a: 1 });
+    eq(app.win.loadTasks(), []);
+  });
+
+  T(S.load, "Old data without repeat shows no repeat label and a None select", async () => {
+    const app = await openApp([{ id: "a", text: "Old", priority: "low", due: null, done: false, createdAt: 1 }]);
+    truthy(row(app.doc, "a").querySelector(".repeat-label") === null, "no label element");
+    eq(field(app, "a", ".repeat-select").value, "");
+  });
+
+  // ---------- 2. normalizeTask ----------
+
+  T(S.norm, "Non-objects are rejected", async () => {
+    const app = await openApp([]);
+    eq([app.win.normalizeTask(null), app.win.normalizeTask("x"), app.win.normalizeTask(5)], [null, null, null]);
+  });
+
+  T(S.norm, "Wrong field types are rejected", async () => {
+    const app = await openApp([]);
+    eq([
+      app.win.normalizeTask({ id: 1, text: "t", done: false, createdAt: 1 }),
+      app.win.normalizeTask({ id: "a", text: "t", done: "no", createdAt: 1 }),
+      app.win.normalizeTask({ id: "a", text: "t", done: false, createdAt: "1" })
+    ], [null, null, null]);
+  });
+
+  T(S.norm, "A valid task gets priority, due, and repeat defaults", async () => {
+    const app = await openApp([]);
+    const t = app.win.normalizeTask({ id: "a", text: "t", done: true, createdAt: 3 });
+    eq([t.id, t.text, t.done, t.createdAt, t.priority, t.due, t.repeat], ["a", "t", true, 3, "medium", null, null]);
+  });
+
+  // ---------- 3. Recurring date math ----------
+
+  T(S.date, "Daily and weekly steps (+1, +7 days), including month and leap-year edges", async () => {
+    const app = await openApp([]);
+    const W = app.win;
+    checkCases([
+      ["2026-12-10", "daily", "2026-12-11"],
+      ["2026-12-10", "weekly", "2026-12-17"],
+      ["2026-12-31", "daily", "2027-01-01"],
+      ["2028-02-28", "daily", "2028-02-29"]
+    ], (d, r) => W.strFromDay(W.stepDay(W.dayFromStr(d), r)));
+  });
+
+  T(S.date, "Weekdays skip Saturday and Sunday (from Thu, Fri, Sat, Sun)", async () => {
+    const app = await openApp([]);
+    const W = app.win;
+    checkCases([
+      ["2026-12-10", "weekdays", "2026-12-11"], // Thu -> Fri
+      ["2026-12-11", "weekdays", "2026-12-14"], // Fri -> Mon
+      ["2026-12-12", "weekdays", "2026-12-14"], // Sat -> Mon
+      ["2026-12-13", "weekdays", "2026-12-14"]  // Sun -> Mon
+    ], (d, r) => W.strFromDay(W.stepDay(W.dayFromStr(d), r)));
+  });
+
+  T(S.date, "Monthly keeps the day, clamps to short months, and rolls over the year", async () => {
+    const app = await openApp([]);
+    const W = app.win;
+    checkCases([
+      ["2027-01-31", "monthly", "2027-02-28"],
+      ["2028-01-31", "monthly", "2028-02-29"],
+      ["2026-12-31", "monthly", "2027-01-31"],
+      ["2027-03-31", "monthly", "2027-04-30"],
+      ["2027-02-28", "monthly", "2027-03-28"] // documented known limit: original day not stored
+    ], (d, r) => W.strFromDay(W.stepDay(W.dayFromStr(d), r)));
+  });
+
+  T(S.date, "nextDue catches up to today or later (today frozen at 2026-12-10)", async () => {
+    const app = await openApp([], { day: FIXED });
+    const W = app.win;
+    checkCases([
+      ["2026-12-01", "daily", "2026-12-10"],    // old daily: lands on today
+      ["2026-11-01", "weekly", "2026-12-13"],   // 12-06 is in the past, so one more week
+      ["2026-12-08", "weekdays", "2026-12-10"], // Tue -> Wed (past) -> Thu today
+      ["2026-12-01", "monthly", "2027-01-01"],
+      ["2026-10-31", "monthly", "2026-12-30"],  // Nov 30 is in the past, so Dec 30
+      ["2026-12-20", "weekly", "2026-12-27"],   // future date: one step only
+      [null, "daily", "2026-12-11"],            // no deadline: base is today
+      [null, "weekly", "2026-12-17"]
+    ], (d, r) => W.nextDue(d, r));
+  });
+
+  T(S.date, "nextDue with real clock: catch-up result is today or later and on the cadence", async () => {
+    const app = await openApp([]);
+    const W = app.win;
+    const today = todayStr();
+    const ten = W.strFromDay(new Date(Date.UTC(...today.split("-").map((v, i) => i === 1 ? Number(v) - 1 : Number(v))).valueOf() - 10 * 86400000));
+    const res = W.nextDue(ten, "weekly");
+    truthy(res >= today, "result " + res + " is before today " + today);
+    const diff = (new Date(res + "T00:00:00Z") - new Date(ten + "T00:00:00Z")) / 86400000;
+    truthy(diff % 7 === 0, "result " + res + " is not on the weekly cadence from " + ten);
+  });
+
+  // ---------- 4. Sorting and search ----------
+
+  T(S.sort, "Priority first, then oldest first; the input array is not changed", async () => {
+    const app = await openApp([]);
+    const input = [
+      task("l1", { priority: "low", createdAt: 1 }),
+      task("h2", { priority: "high", createdAt: 9 }),
+      task("m3", { priority: "medium", createdAt: 2 }),
+      task("h4", { priority: "high", createdAt: 3 }),
+      task("m5", { priority: "medium", createdAt: 1 })
+    ];
+    eq(app.win.sortTasks(input).map(t => t.id), ["h4", "h2", "m5", "m3", "l1"]);
+    eq(input[0].id, "l1", "input order unchanged");
+  });
+
+  T(S.sort, "Search filters both sections, is case-insensitive, and does not change stored tasks", async () => {
+    const app = await openApp([task("a", { text: "Buy MILK" }), task("b", { text: "milk tea", done: true }), task("c", { text: "Walk dog" })]);
+    const before = localStorage.getItem("todos.v1");
+    setSearch(app, "Milk");
+    eq(listIds(app.doc, "list-progress"), ["a"], "In Progress section");
+    eq(listIds(app.doc, "list-done"), ["b"], "Completed section");
+    eq(localStorage.getItem("todos.v1"), before, "stored tasks unchanged by search");
+    setSearch(app, "");
+    eq(listIds(app.doc, "list-progress").length + listIds(app.doc, "list-done").length, 3, "all shown after clearing");
+  });
+
+  T(S.sort, "A search with no matches shows the matching empty messages", async () => {
+    const app = await openApp([task("a", { text: "Buy milk" })]);
+    setSearch(app, "zzz");
+    eq(app.doc.getElementById("empty-progress").textContent, "No matching tasks in progress.");
+    eq(app.doc.getElementById("empty-progress").style.display, "block");
+    eq(app.doc.getElementById("empty-done").textContent, "No matching completed tasks.");
+  });
+
+  // ---------- 5. Add, priority, deadline, delete (v1) ----------
+
+  T(S.add, "Empty and whitespace-only input is rejected", async () => {
+    const app = await openApp([task("a")]);
+    for (const v of ["", "   "]) {
+      app.doc.getElementById("task-input").value = v;
+      submitAdd(app);
+    }
+    eq(storedIds(), ["a"]);
+  });
+
+  T(S.add, "Add with High priority and a deadline; both persist and show after reload", async () => {
+    const app = await openApp([]);
+    const d = app.doc;
+    d.getElementById("task-input").value = "Pay rent";
+    d.getElementById("add-priority").value = "high";
+    d.getElementById("add-due").value = "2026-12-20";
+    submitAdd(app);
+    const s = stored()[0];
+    eq([s.text, s.priority, s.due, s.done], ["Pay rent", "high", "2026-12-20", false], "stored fields");
+    truthy(typeof s.id === "string" && typeof s.createdAt === "number", "id and createdAt");
+    const again = await openApp(undefined);
+    eq(field(again, s.id, ".date-input").value, "2026-12-20", "deadline shown after reload");
+    eq(field(again, s.id, "select[aria-label='Priority']").value, "high", "priority shown after reload");
+  });
+
+  T(S.add, "Changing a row's priority saves and re-sorts within its section", async () => {
+    const app = await openApp([task("a", { createdAt: 1 }), task("b", { createdAt: 2 })]);
+    field(app, "b", "select[aria-label='Priority']").value = "high";
+    fire(app, field(app, "b", "select[aria-label='Priority']"), "change");
+    eq(stored().find(t => t.id === "b").priority, "high", "saved");
+    eq(listIds(app.doc, "list-progress"), ["b", "a"], "re-sorted");
+  });
+
+  T(S.add, "Checking a task moves it to Completed; unchecking moves it back", async () => {
+    const app = await openApp([task("a")]);
+    field(app, "a", ".status").click();
+    eq(listIds(app.doc, "list-done"), ["a"], "in Completed");
+    eq(listIds(app.doc, "list-progress"), [], "not in In Progress");
+    field(app, "a", ".status").click();
+    eq(listIds(app.doc, "list-progress"), ["a"], "back in In Progress");
+  });
+
+  T(S.add, "Tabs show only the sections each view needs", async () => {
+    const app = await openApp([task("a"), task("b", { done: true })]);
+    const pHidden = () => app.doc.getElementById("sec-progress").classList.contains("hidden");
+    const dHidden = () => app.doc.getElementById("sec-done").classList.contains("hidden");
+    tabs(app, "inprogress");
+    eq([pHidden(), dHidden()], [false, true], "In Progress tab");
+    tabs(app, "completed");
+    eq([pHidden(), dHidden()], [true, false], "Completed tab");
+    tabs(app, "all");
+    eq([pHidden(), dHidden()], [false, false], "All tab");
+  });
+
+  T(S.add, "Delete removes the task, and it stays deleted after reload", async () => {
+    const app = await openApp([task("a"), task("b")]);
+    field(app, "a", ".delete-btn").click();
+    eq(storedIds(), ["b"], "after delete");
+    await openApp(undefined);
+    eq(storedIds(), ["b"], "after reload");
+  });
+
+  // ---------- 6. Deadlines and notifications (v1) ----------
+
+  T(S.dl, "Needs attention lists only open overdue and due-today tasks", async () => {
+    const app = await openApp([
+      task("a", { text: "Overdue one", due: "2026-12-09" }),
+      task("b", { text: "Due today", due: "2026-12-10" }),
+      task("c", { text: "Due later", due: "2026-12-11" }),
+      task("d", { text: "Done overdue", due: "2026-12-09", done: true }),
+      task("e", { text: "No deadline" })
+    ], { day: FIXED });
+    const items = Array.from(app.doc.querySelectorAll("#reminders-list li")).map(li => li.textContent);
+    eq(items, ["Overdue: Overdue one", "Due today: Due today"], "panel items");
+    eq(app.doc.getElementById("reminders-title").textContent, "Needs attention (2)", "panel title");
+    eq(app.doc.getElementById("reminders").classList.contains("hidden"), false, "panel visible");
+  });
+
+  T(S.dl, "Overdue rows are red, due-today rows amber, done and no-deadline rows plain", async () => {
+    const app = await openApp([
+      task("a", { due: "2026-12-09" }),
+      task("b", { due: "2026-12-10" }),
+      task("c", { due: "2026-12-11" }),
+      task("d", { due: "2026-12-09", done: true })
+    ], { day: FIXED });
+    const cls = id => {
+      const el = field(app, id, ".date-input");
+      return ["due-overdue", "due-today"].filter(c => el.classList.contains(c));
+    };
+    eq([cls("a"), cls("b"), cls("c"), cls("d")], [["due-overdue"], ["due-today"], [], []]);
+  });
+
+  T(S.dl, "Change a deadline from the row, and clear it with the x", async () => {
+    const app = await openApp([task("c", { due: "2026-12-11" }), task("d", { due: "2026-12-12" })], { day: FIXED });
+    field(app, "c", ".date-input").value = "2026-12-20";
+    fire(app, field(app, "c", ".date-input"), "change");
+    eq(stored().find(t => t.id === "c").due, "2026-12-20", "changed");
+    field(app, "d", ".due-clear").click();
+    eq(stored().find(t => t.id === "d").due, null, "cleared");
+  });
+
+  T(S.dl, "Notification fires once per deadline and not again after reload", async () => {
+    const seed = [
+      task("a", { text: "Pay bill", due: "2026-12-09" }),
+      task("b", { text: "Call mom", due: "2026-12-10" }),
+      task("c", { text: "Later", due: "2026-12-20" })
+    ];
+    const app = await openApp(seed, { day: FIXED });
+    const log = [];
+    installNotificationStub(app.win, log);
+    app.win.render();
+    eq(log.map(n => n.title), ["Overdue task", "Due today"], "first check");
+    eq(log.map(n => n.body), ["Pay bill", "Call mom"], "bodies");
+    app.win.checkDeadlines();
+    eq(log.length, 2, "no repeat on a second check");
+    eq(JSON.parse(localStorage.getItem("todos.notified.v1")), { a: "2026-12-09", b: "2026-12-10" }, "bookkeeping");
+    const again = await openApp(undefined, { day: FIXED });
+    const log2 = [];
+    installNotificationStub(again.win, log2);
+    again.win.render();
+    eq(log2.length, 0, "no repeat after reload for the same deadline");
+  });
+
+  // ---------- 7. Undo (11.1) ----------
+
+  T(S.undo, "Delete a middle task: Undo restores its place, and it persists after reload", async () => {
+    const app = await openApp([task("a"), task("b"), task("c")]);
+    field(app, "b", ".delete-btn").click();
+    eq(storedIds(), ["a", "c"], "after delete");
+    app.doc.getElementById("toast-undo").click();
+    eq(storedIds(), ["a", "b", "c"], "after undo");
+    await openApp(undefined);
+    eq(storedIds(), ["a", "b", "c"], "after reload");
+  });
+
+  T(S.undo, "Check shows 'Marked completed.'; Undo returns the task to In Progress", async () => {
+    const app = await openApp([task("a")]);
+    field(app, "a", ".status").click();
+    eq(app.doc.getElementById("toast-text").textContent, "Marked completed.");
+    truthy(toastVisible(app), "toast visible");
+    app.doc.getElementById("toast-undo").click();
+    eq(listIds(app.doc, "list-progress"), ["a"]);
+    eq(stored()[0].done, false, "stored done");
+  });
+
+  T(S.undo, "Uncheck shows 'Marked in progress.'", async () => {
+    const app = await openApp([task("a", { done: true })]);
+    field(app, "a", ".status").click();
+    eq(app.doc.getElementById("toast-text").textContent, "Marked in progress.");
+  });
+
+  T(S.undo, "Toast hides on its own after about 5 seconds", async () => {
+    const app = await openApp([task("a")]);
+    field(app, "a", ".status").click();
+    truthy(toastVisible(app), "visible right after the action");
+    await sleep(5600);
+    truthy(!toastVisible(app), "still visible after 5.6 seconds");
+  });
+
+  T(S.undo, "A second action replaces the toast; the earlier action can no longer be undone", async () => {
+    const app = await openApp([task("a"), task("b"), task("c")]);
+    field(app, "a", ".delete-btn").click();
+    field(app, "b", ".status").click();
+    eq(app.doc.getElementById("toast-text").textContent, "Marked completed.", "toast replaced");
+    app.doc.getElementById("toast-undo").click();
+    eq(storedIds(), ["b", "c"], "only the latest action was undone; a stays deleted");
+    eq(stored().find(t => t.id === "b").done, false, "b reopened");
+  });
+
+  T(S.undo, "After a reload there is no toast and no undo", async () => {
+    const app = await openApp([task("a")]);
+    field(app, "a", ".delete-btn").click();
+    truthy(toastVisible(app), "toast shown before reload");
+    const again = await openApp(undefined);
+    truthy(!toastVisible(again), "no toast after reload");
+    eq(again.win.eval("lastAction"), null, "no undo entry after reload");
+  });
+
+  T(S.undo, "Undo does not create an undo entry of its own", async () => {
+    const app = await openApp([task("a")]);
+    field(app, "a", ".status").click();
+    app.doc.getElementById("toast-undo").click();
+    eq(app.win.eval("lastAction"), null, "lastAction after undo");
+    truthy(!toastVisible(app), "toast hidden after undo");
+  });
+
+  T(S.undo, "Adding a task replaces the undo toast", async () => {
+    const app = await openApp([task("a")]);
+    field(app, "a", ".status").click();
+    app.doc.getElementById("task-input").value = "New one";
+    submitAdd(app);
+    truthy(!toastVisible(app), "toast hidden after add");
+    eq(app.win.eval("lastAction"), null, "undo entry cleared");
+  });
+
+  T(S.undo, "While Undo has focus, the toast stays past 5 seconds", async () => {
+    const app = await openApp([task("a")]);
+    field(app, "a", ".status").click();
+    app.doc.getElementById("toast-undo").focus();
+    await sleep(5600);
+    truthy(toastVisible(app), "toast still visible while Undo is focused");
+    app.doc.getElementById("toast-undo").blur();
+    truthy(!toastVisible(app), "toast hidden once focus leaves");
+  });
+
+  // ---------- 8. Keyboard shortcuts (11.2) ----------
+
+  T(S.keys, "N focuses the add box and the letter is not typed", async () => {
+    const app = await openApp([task("a")]);
+    truthy(press(app, app.doc, "n"), "default prevented");
+    eq(app.doc.activeElement.id, "task-input", "focused element");
+    eq(app.doc.getElementById("task-input").value, "", "no text typed");
+  });
+
+  T(S.keys, "/ focuses search and the slash is not typed", async () => {
+    const app = await openApp([task("a")]);
+    truthy(press(app, app.doc, "/"), "default prevented");
+    eq(app.doc.activeElement.id, "search-input", "focused element");
+    eq(app.doc.getElementById("search-input").value, "", "no text typed");
+  });
+
+  T(S.keys, "Ctrl+N is left to the browser", async () => {
+    const app = await openApp([task("a")]);
+    truthy(!press(app, app.doc, "n", { ctrlKey: true }), "not prevented");
+    truthy(app.doc.activeElement.id !== "task-input", "focus did not move");
+  });
+
+  T(S.keys, "? opens the help dialog; Close returns focus to the previous row", async () => {
+    const app = await openApp([task("a")]);
+    row(app.doc, "a").focus();
+    press(app, row(app.doc, "a"), "?");
+    truthy(app.doc.getElementById("help-dialog").open, "dialog open");
+    app.doc.getElementById("help-close").click();
+    truthy(!app.doc.getElementById("help-dialog").open, "dialog closed");
+    eq(focusedId(app), "a", "focus returned to row a");
+  });
+
+  T(S.keys, "Shortcuts are off while the help dialog is open", async () => {
+    const app = await openApp([task("a")]);
+    press(app, app.doc, "?");
+    truthy(!press(app, app.doc, "n"), "n not handled while the dialog is open");
+    truthy(app.doc.activeElement.id !== "task-input", "focus did not move");
+  });
+
+  T(S.keys, "J/K and arrows move through rows in order, and stop at the ends", async () => {
+    const app = await openApp([task("a", { createdAt: 1 }), task("b", { createdAt: 2 }), task("c", { done: true })]);
+    const seq = [];
+    keyFocused(app, "ArrowDown"); seq.push(focusedId(app));
+    keyFocused(app, "j"); seq.push(focusedId(app));
+    keyFocused(app, "j"); seq.push(focusedId(app));
+    keyFocused(app, "k"); seq.push(focusedId(app));
+    keyFocused(app, "ArrowUp"); seq.push(focusedId(app));
+    keyFocused(app, "ArrowUp"); seq.push(focusedId(app));
+    eq(seq, ["a", "b", "c", "b", "a", "a"]);
+  });
+
+  T(S.keys, "With no row focused, ArrowUp focuses the last row and ArrowDown the first", async () => {
+    const app1 = await openApp([task("a"), task("b")]);
+    keyFocused(app1, "ArrowUp");
+    eq(focusedId(app1), "b", "ArrowUp");
+    const app2 = await openApp([task("a"), task("b")]);
+    keyFocused(app2, "ArrowDown");
+    eq(focusedId(app2), "a", "ArrowDown");
+  });
+
+  T(S.keys, "On the In Progress tab only open rows are reached", async () => {
+    const app = await openApp([task("a", { createdAt: 1 }), task("b", { createdAt: 2 }), task("c", { done: true })]);
+    tabs(app, "inprogress");
+    const seq = [];
+    keyFocused(app, "ArrowDown"); seq.push(focusedId(app));
+    keyFocused(app, "ArrowDown"); seq.push(focusedId(app));
+    keyFocused(app, "ArrowDown"); seq.push(focusedId(app));
+    eq(seq, ["a", "b", "b"], "c (Completed) is never reached");
+  });
+
+  T(S.keys, "Space toggles the focused row exactly once", async () => {
+    const app = await openApp([task("a")]);
+    row(app.doc, "a").focus();
+    truthy(press(app, row(app.doc, "a"), " "), "space prevented");
+    eq(stored()[0].done, true, "toggled once");
+    eq(listIds(app.doc, "list-done"), ["a"], "moved to Completed");
+  });
+
+  T(S.keys, "Space on the checkbox does not toggle twice (keydown alone is ignored, click toggles once)", async () => {
+    const app = await openApp([task("a")]);
+    const cb = field(app, "a", ".status");
+    cb.focus();
+    press(app, cb, " ");
+    eq(stored()[0].done, false, "keydown on the checkbox is left to the browser");
+    cb.click();
+    eq(stored()[0].done, true, "one click toggles once");
+  });
+
+  T(S.keys, "Delete removes the focused row, shows the undo toast, and focuses the next row", async () => {
+    const app = await openApp([task("a"), task("b"), task("c")]);
+    row(app.doc, "b").focus();
+    press(app, row(app.doc, "b"), "Delete");
+    eq(storedIds(), ["a", "c"], "stored");
+    eq(app.doc.getElementById("toast-text").textContent, "Task deleted.", "toast");
+    eq(focusedId(app), "c", "focus moved to next row");
+  });
+
+  T(S.keys, "Backspace on the last row focuses the previous row; with no rows left, the add box", async () => {
+    const app = await openApp([task("a"), task("b")]);
+    row(app.doc, "b").focus();
+    press(app, row(app.doc, "b"), "Backspace");
+    eq(focusedId(app), "a", "previous row focused");
+    press(app, row(app.doc, "a"), "Delete");
+    eq(app.doc.activeElement.id, "task-input", "add box focused");
+    eq(storedIds(), [], "both deleted");
+  });
+
+  T(S.keys, "Backspace in the add box edits text and deletes nothing", async () => {
+    const app = await openApp([task("a")]);
+    const input = app.doc.getElementById("task-input");
+    input.focus();
+    truthy(!press(app, input, "Backspace"), "not handled by shortcuts");
+    eq(storedIds(), ["a"], "nothing deleted");
+  });
+
+  T(S.keys, "Arrow keys in a priority select do not move focus between rows", async () => {
+    const app = await openApp([task("a"), task("b")]);
+    const sel = field(app, "a", "select[aria-label='Priority']");
+    sel.focus();
+    truthy(!press(app, sel, "ArrowDown"), "shortcut ignored inside a select");
+    truthy(app.doc.activeElement === sel, "focus still on the select");
+  });
+
+  T(S.keys, "Escape in search clears the text and leaves the box", async () => {
+    const app = await openApp([task("a", { text: "Buy milk" }), task("b", { text: "Walk dog" })]);
+    setSearch(app, "milk");
+    eq(listIds(app.doc, "list-progress"), ["a"], "filtered");
+    const s = app.doc.getElementById("search-input");
+    s.focus();
+    press(app, s, "Escape");
+    eq(s.value, "", "cleared");
+    eq(listIds(app.doc, "list-progress").length, 2, "all rows back");
+    truthy(app.doc.activeElement !== s, "search box left");
+  });
+
+  T(S.keys, "Focus stays on the same task after a render (Space moves it to Completed)", async () => {
+    const app = await openApp([task("a"), task("b")]);
+    row(app.doc, "b").focus();
+    press(app, row(app.doc, "b"), " ");
+    eq(focusedId(app), "b", "focus kept on b");
+  });
+
+  // ---------- 9. Recurring tasks (11.4) ----------
+
+  T(S.rec, "Daily checked: original completed with no label; successor due tomorrow with label", async () => {
+    const app = await openApp([task("a", { text: "Water plants", repeat: "daily", due: "2026-12-10", createdAt: 1 })], { day: FIXED });
+    field(app, "a", ".status").click();
+    const all = stored();
+    eq(all.length, 2, "two tasks");
+    const orig = all.find(t => t.id === "a");
+    eq([orig.done, orig.repeat, orig.due], [true, null, "2026-12-10"], "original");
+    truthy(row(app.doc, "a").querySelector(".repeat-label") === null, "original has no label");
+    const succ = all.find(t => t.id !== "a");
+    eq([succ.done, succ.repeat, succ.due, succ.text, succ.priority], [false, "daily", "2026-12-11", "Water plants", "medium"], "successor");
+    truthy(succ.createdAt > orig.createdAt, "successor sorts after older tasks");
+    eq(row(app.doc, succ.id).querySelector(".repeat-label").textContent, "↻ Daily", "successor label");
+  });
+
+  [
+    ["Weekdays, due Fri 2026-12-11 -> Mon 2026-12-14", { repeat: "weekdays", due: "2026-12-11" }, "2026-12-14", "↻ Weekdays"],
+    ["Monthly, due 2027-01-31 -> 2027-02-28", { repeat: "monthly", due: "2027-01-31" }, "2027-02-28", "↻ Monthly"],
+    ["Weekly, due 2026-12-10 -> 2026-12-17", { repeat: "weekly", due: "2026-12-10" }, "2026-12-17", "↻ Weekly"],
+    ["No deadline, daily -> tomorrow 2026-12-11", { repeat: "daily", due: null }, "2026-12-11", "↻ Daily"],
+    ["Catch-up: daily due 2026-12-01 -> 2026-12-10 (today)", { repeat: "daily", due: "2026-12-01" }, "2026-12-10", "↻ Daily"]
+  ].forEach(c => {
+    T(S.rec, "Successor: " + c[0], async () => {
+      const app = await openApp([task("a", Object.assign({ text: "Recur", createdAt: 1 }, c[1]))], { day: FIXED });
+      field(app, "a", ".status").click();
+      const succ = stored().find(t => t.id !== "a");
+      truthy(succ !== undefined, "successor created");
+      eq([succ.due, succ.repeat, succ.done, succ.priority, succ.text], [c[2], c[1].repeat, false, "medium", "Recur"], "successor fields");
+      eq(row(app.doc, succ.id).querySelector(".repeat-label").textContent, c[3], "label");
+    });
+  });
+
+  T(S.rec, "Check then Undo leaves one open task with its repeat, and no duplicate", async () => {
+    const app = await openApp([task("a", { repeat: "daily", due: "2026-12-10" })], { day: FIXED });
+    field(app, "a", ".status").click();
+    app.doc.getElementById("toast-undo").click();
+    const all = stored();
+    eq(all.length, 1, "one task");
+    eq([all[0].id, all[0].done, all[0].repeat, all[0].due], ["a", false, "daily", "2026-12-10"], "original restored");
+  });
+
+  T(S.rec, "Deleting an open recurring task creates no successor", async () => {
+    const app = await openApp([task("a", { repeat: "daily", due: "2026-12-10" })], { day: FIXED });
+    field(app, "a", ".delete-btn").click();
+    eq(stored().length, 0, "series ended");
+  });
+
+  T(S.rec, "Unchecking a completed occurrence only reopens it; the successor is kept", async () => {
+    const app = await openApp([task("a", { repeat: "daily", due: "2026-12-10" })], { day: FIXED });
+    field(app, "a", ".status").click();
+    row(app.doc, "a").querySelector(".status").click();
+    const all = stored();
+    eq(all.length, 2, "no third task, successor kept");
+    eq([all.find(t => t.id === "a").done, all.find(t => t.id === "a").repeat], [false, null], "original reopened, no repeat");
+  });
+
+  T(S.rec, "Changing the repeat select saves and creates nothing", async () => {
+    const app = await openApp([task("a")]);
+    field(app, "a", ".repeat-select").value = "weekly";
+    fire(app, field(app, "a", ".repeat-select"), "change");
+    eq(stored().length, 1, "no task created");
+    eq(stored()[0].repeat, "weekly", "saved");
+    eq(field(app, "a", ".repeat-label").textContent, "↻ Weekly", "label shown");
+    field(app, "a", ".repeat-select").value = "";
+    fire(app, field(app, "a", ".repeat-select"), "change");
+    eq(stored()[0].repeat, null, "cleared to No repeat");
+  });
+
+  T(S.rec, "Successor's repeat and label survive a reload", async () => {
+    const app = await openApp([task("a", { repeat: "daily", due: "2026-12-10" })], { day: FIXED });
+    field(app, "a", ".status").click();
+    const succ = stored().find(t => t.id !== "a");
+    const again = await openApp(undefined);
+    eq(stored().find(t => t.id === succ.id).repeat, "daily", "repeat stored");
+    eq(field(again, succ.id, ".repeat-label").textContent, "↻ Daily", "label after reload");
+  });
+
+  // ---------- 10. Backup export and import (11.3) ----------
+
+  T(S.bk, "Export downloads todo-backup-YYYY-MM-DD.json with app, version 2, exportedAt, and all tasks", async () => {
+    const app = await openApp([task("a", { repeat: "daily", due: "2026-12-10" }), task("b", { done: true, priority: "high" })]);
+    setSearch(app, "zzz"); // a search must not limit the export
+    const out = await captureExport(app);
+    eq([out.data.app, out.data.version], ["todo-tracker", 2], "app and version");
+    truthy(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(out.data.exportedAt), "exportedAt is an ISO time");
+    eq(out.data.tasks.map(t => t.id), ["a", "b"], "all tasks, not the search result");
+    eq([out.data.tasks[0].repeat, out.data.tasks[0].due, out.data.tasks[1].priority], ["daily", "2026-12-10", "high"], "fields kept");
+    eq(out.download, "todo-backup-" + todayStr() + ".json", "file name");
+  });
+
+  T(S.bk, "Export of an empty list still produces a file", async () => {
+    const app = await openApp([]);
+    const out = await captureExport(app);
+    eq(out.data.tasks, [], "empty tasks array");
+    eq(out.data.app, "todo-tracker", "app");
+  });
+
+  T(S.bk, "Import shows 'Found N tasks' counts; Cancel changes nothing", async () => {
+    const app = await openApp([]);
+    await importFile(app, makeFile(backupOf([
+      task("a"), task("b"),
+      { text: "no id", done: false, createdAt: 1 },
+      task("c", { text: "   " })
+    ])));
+    eq(app.doc.getElementById("import-summary").textContent, "Found 4 tasks: 2 can be imported, 2 skipped.");
+    truthy(app.doc.getElementById("import-dialog").open, "dialog open");
+    eq(app.doc.getElementById("import-merge").disabled, false, "Merge enabled");
+    app.doc.getElementById("import-cancel").click();
+    truthy(!app.doc.getElementById("import-dialog").open, "dialog closed");
+    eq(storedIds(), [], "nothing written");
+  });
+
+  T(S.bk, "Merge adds only new ids; a missing priority or due imports as Medium / no deadline; merging again adds nothing", async () => {
+    const app = await openApp([task("x", { text: "Existing" })]);
+    const file = makeFile(backupOf([task("a"), task("b"), { id: "c", text: "Bare", done: false, createdAt: 5 }]));
+    await importFile(app, file);
+    eq(app.doc.getElementById("import-summary").textContent, "Found 3 tasks: 3 can be imported, 0 skipped.", "summary");
+    app.doc.getElementById("import-merge").click();
+    eq(importMsg(app).textContent, "Imported 3 tasks, skipped 0.", "merge message");
+    eq(storedIds(), ["x", "a", "b", "c"], "appended");
+    const c = stored().find(t => t.id === "c");
+    eq([c.priority, c.due, c.repeat], ["medium", null, null], "defaults on import");
+    await importFile(app, file);
+    app.doc.getElementById("import-merge").click();
+    eq(importMsg(app).textContent, "Imported 0 tasks, skipped 3.", "second merge message");
+    eq(storedIds(), ["x", "a", "b", "c"], "second merge added nothing");
+  });
+
+  T(S.bk, "Replace all into an empty list restores every field (after confirm)", async () => {
+    const app = await openApp([]);
+    const asked = [];
+    app.win.confirm = m => { asked.push(m); return true; };
+    await importFile(app, makeFile(backupOf([
+      { id: "r1", text: "Restored", priority: "high", due: "2026-12-20", done: true, repeat: "weekly", createdAt: 555 }
+    ])));
+    app.doc.getElementById("import-replace").click();
+    eq(asked, ["Replace your 0 current tasks with 1 imported tasks? This cannot be undone."], "confirm text");
+    const t = stored()[0];
+    eq([t.id, t.text, t.priority, t.due, t.done, t.repeat, t.createdAt], ["r1", "Restored", "high", "2026-12-20", true, "weekly", 555], "fields");
+    eq(importMsg(app).textContent, "Replaced all tasks with 1 imported tasks, skipped 0.", "message");
+  });
+
+  T(S.bk, "Replace all declined at the confirm step changes nothing", async () => {
+    const app = await openApp([task("a")]);
+    app.win.confirm = () => false;
+    await importFile(app, makeFile(backupOf([task("b")])));
+    app.doc.getElementById("import-replace").click();
+    eq(storedIds(), ["a"], "tasks unchanged");
+    truthy(app.doc.getElementById("import-dialog").open, "dialog still open");
+    app.doc.getElementById("import-cancel").click();
+    truthy(!app.doc.getElementById("import-dialog").open, "dialog closed on cancel");
+    eq(storedIds(), ["a"], "tasks still unchanged after cancel");
+  });
+
+  T(S.bk, "Invalid files are rejected with the matching message and change nothing", async () => {
+    const app = await openApp([task("a")]);
+    const cases = [
+      ["not json at all", "This file is not valid JSON."],
+      ["hello world", "This file is not valid JSON."],
+      [{ foo: 1 }, "This file is not a To-Do Tracker backup."],
+      [{ app: "todo-tracker", version: 2 }, "This file is not a To-Do Tracker backup."],
+      [{ app: "other", version: 2, tasks: [] }, "This file is not a To-Do Tracker backup."],
+      [{ app: "todo-tracker", version: 3, tasks: [] }, "This backup was made by a newer version of the app."]
+    ];
+    const bad = [];
+    for (const c of cases) {
+      await importFile(app, makeFile(c[0]));
+      const m = importMsg(app);
+      if (m.textContent !== c[1]) bad.push(JSON.stringify(c[0]) + " showed '" + m.textContent + "'");
+      if (!m.classList.contains("error")) bad.push(JSON.stringify(c[0]) + " not styled as error");
+      if (app.doc.getElementById("import-dialog").open) bad.push(JSON.stringify(c[0]) + " opened the dialog");
+    }
+    if (bad.length) throw new Error(bad.join("; "));
+    eq(storedIds(), ["a"], "nothing changed");
+  });
+
+  T(S.bk, "A file over 5 MB is rejected before it is read", async () => {
+    const app = await openApp([]);
+    await importFile(app, { size: 5 * 1024 * 1024 + 1, text: async () => { throw new Error("should not be read"); } });
+    eq(importMsg(app).textContent, "This file is larger than 5 MB.");
+    truthy(!app.doc.getElementById("import-dialog").open, "dialog not opened");
+  });
+
+  T(S.bk, "Text rules: trimmed; empty and whitespace skipped; 200 characters allowed, 201 skipped", async () => {
+    const app = await openApp([]);
+    await importFile(app, makeFile(backupOf([
+      task("p", { text: "  padded  " }),
+      task("e", { text: "" }),
+      task("s", { text: "   " }),
+      task("l200", { text: "x".repeat(200) }),
+      task("l201", { text: "y".repeat(201) })
+    ])));
+    eq(app.doc.getElementById("import-summary").textContent, "Found 5 tasks: 2 can be imported, 3 skipped.", "summary");
+    app.doc.getElementById("import-merge").click();
+    eq(stored().map(t => [t.id, t.text.length]), [["p", 6], ["l200", 200]], "stored ids and text lengths");
+  });
+
+  T(S.bk, "Duplicate ids inside one file: the second copy is skipped", async () => {
+    const app = await openApp([]);
+    await importFile(app, makeFile(backupOf([task("a", { text: "first" }), task("a", { text: "second" })])));
+    eq(app.doc.getElementById("import-summary").textContent, "Found 2 tasks: 1 can be imported, 1 skipped.");
+    app.doc.getElementById("import-merge").click();
+    eq(stored().map(t => t.text), ["first"], "first copy kept");
+  });
+
+  T(S.bk, "With nothing importable, Merge and Replace are disabled", async () => {
+    const app = await openApp([]);
+    await importFile(app, makeFile(backupOf([{ text: "" }])));
+    eq(app.doc.getElementById("import-summary").textContent, "Found 1 tasks: 0 can be imported, 1 skipped.");
+    eq([app.doc.getElementById("import-merge").disabled, app.doc.getElementById("import-replace").disabled], [true, true]);
+  });
+
+  // ---------- Runner ----------
+
+  function record(t, pass, message) {
+    const li = document.createElement("li");
+    li.className = pass ? "pass" : "fail";
+    const head = document.createElement("strong");
+    head.textContent = (pass ? "PASS  " : "FAIL  ") + t.section + " / " + t.name;
+    li.appendChild(head);
+    if (!pass) {
+      const why = document.createElement("div");
+      why.className = "why";
+      why.textContent = message;
+      li.appendChild(why);
+    }
+    $("results").appendChild(li);
+    results.push({ section: t.section, name: t.name, pass: pass, message: message || "" });
+  }
+
+  function backupStorage() {
+    const snap = {};
+    KEYS.forEach(k => { snap[k] = localStorage.getItem(k); });
+    localStorage.setItem(BACKUP_KEY, JSON.stringify(snap));
+  }
+
+  function restoreStorage() {
+    const raw = localStorage.getItem(BACKUP_KEY);
+    if (!raw) return false;
+    const snap = JSON.parse(raw);
+    KEYS.forEach(k => {
+      if (snap[k] === null) localStorage.removeItem(k);
+      else localStorage.setItem(k, snap[k]);
+    });
+    localStorage.removeItem(BACKUP_KEY);
+    return true;
+  }
+
+  function showBanner(text) {
+    const b = $("banner");
+    b.textContent = text;
+    b.hidden = false;
+  }
+
+  async function runSuite() {
+    const btn = $("run");
+    btn.disabled = true;
+    $("results").innerHTML = "";
+    $("summary").textContent = "";
+    results = [];
+    window.testResults = results;
+
+    if (location.protocol === "file:") {
+      showBanner("Cannot run from file://. Serve this folder over http (see the notice above) and reload. Nothing was changed.");
+      $("status").textContent = "Not run.";
+      btn.disabled = false;
+      return;
+    }
+
+    $("status").textContent = "Checking that the app can be reached...";
+    try {
+      await openApp(undefined);
+      closeAllApps();
+    } catch (e) {
+      showBanner("Cannot reach the app. " + e.message + " Check that the page is served over http from the ToDo folder, and that index.html is there. Nothing was changed.");
+      $("status").textContent = "Not run.";
+      btn.disabled = false;
+      return;
+    }
+
+    if ("serviceWorker" in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      if (regs.length) {
+        showBanner("Note: a service worker is registered for this origin. The tests load index.html fresh (with a unique query string), so the results reflect the file on disk. Only the offline cache is bypassed.");
+      }
+    }
+
+    backupStorage();
+    let i = 0;
+    try {
+      for (const t of TESTS) {
+        i++;
+        $("status").textContent = "Running " + i + " of " + TESTS.length + ": " + t.name;
+        try {
+          await t.fn();
+          record(t, true, "");
+        } catch (e) {
+          record(t, false, e && e.message ? e.message : String(e));
+        }
+        closeAllApps();
+      }
+    } finally {
+      closeAllApps();
+      restoreStorage();
+      const passed = results.filter(r => r.pass).length;
+      const failed = results.length - passed;
+      $("summary").textContent = "Passed " + passed + ", failed " + failed + ", total " + results.length + ". Your saved tasks have been restored.";
+      $("status").textContent = "Done.";
+      btn.disabled = false;
+    }
+  }
+
+  // If a previous run was interrupted (tab closed mid-run), put the user's data back first.
+  if (localStorage.getItem(BACKUP_KEY)) {
+    restoreStorage();
+    showBanner("Your saved tasks were restored from an interrupted test run.");
+  }
+
+  $("run").addEventListener("click", runSuite);
+  </script>
+</body>
+</html>

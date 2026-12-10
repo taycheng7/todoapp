@@ -1,0 +1,19 @@
+# OS junk
+Thumbs.db
+ehthumbs.db
+desktop.ini
+.DS_Store
+
+# Editor / IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Local Claude Code settings (may contain personal permissions)
+.claude/settings.local.json
+
+# Logs and temp output
+*.log
+npm-debug.log*
+node_modules/
