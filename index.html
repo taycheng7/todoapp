@@ -20,20 +20,20 @@
     /* Colors. Light values are the default; [data-theme="dark"] overrides them. */
     :root {
       color-scheme: light;
-      --bg: #f4f5f7;
+      --bg: #eef1f5;
       --surface: #ffffff;
-      --text: #222222;
-      --text-strong: #1d2b4f;
-      --muted: #6b7078;
-      --muted-2: #8a8f98;
-      --border: #ccd0d6;
-      --border-soft: #eceef1;
-      --hover: #f0f2f5;
+      --text: #1f2933;
+      --text-strong: #14284b;
+      --muted: #5b6573;
+      --muted-2: #7b8594;
+      --border: #cfd6e0;
+      --border-soft: #e6eaf0;
+      --hover: #f2f5f9;
       --input-bg: #ffffff;
-      --input-text: #333333;
-      --shadow: rgba(0, 0, 0, 0.08);
-      --accent: #4a7dff;
-      --accent-hover: #3b6be0;
+      --input-text: #1f2933;
+      --shadow: rgba(20, 40, 75, 0.10);
+      --accent: #1f4e89;
+      --accent-hover: #173c6a;
       --accent-text: #ffffff;
       --danger: #b33a3a;
       --danger-border: #e0a3a3;
@@ -85,7 +85,7 @@
     body {
       margin: 0;
       font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-      background: orange;
+      background: var(--bg);
       color: var(--text);
       display: flex;
       justify-content: center;
@@ -128,7 +128,7 @@
       font-size: 2rem;
       font-weight: 800;
       letter-spacing: -0.02em;
-      color: yellow;
+      color: var(--text-strong);
       padding-bottom: 4px;
       border-bottom: 3px solid var(--accent);
     }

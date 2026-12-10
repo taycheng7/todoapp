@@ -1,7 +1,7 @@
 // Service worker: cache-first app shell for the To-Do Tracker.
 // Bump CACHE on ANY change to index.html, manifest.json, or icon.svg.
 // Otherwise cache-first keeps serving the old copy.
-const CACHE = "todos-shell-v4";
+const CACHE = "todos-shell-v5";
 const SHELL = ["./", "./index.html", "./manifest.json", "./icon.svg"];
 
 self.addEventListener("install", event => {
