@@ -14,7 +14,7 @@ There is no build step, package manager, linter, or test runner beyond the test 
 - **Test:** run `python -m http.server 8000` in this folder (a real Python install, not the Store stub), then open `http://localhost:8000/tests.html` and click **Run tests**. The page refuses to run from `file://`. Also verify manually against the checklists in `PLAN.md` section 7 and the acceptance lists in section 11.
 - **Reset state while testing:** in the browser console, `localStorage.removeItem("todos.v1")`, then reload. The other keys are `todos.notified.v1` and `todos.theme.v1`.
 
-This folder is not a git repository.
+This folder is a git repository (branch `main`). Commit working changes with clear messages. Git for Windows is installed at `C:\Program Files\Git\cmd\git.exe`; the `git` command is on PATH after a terminal restart.
 
 ## Architecture
 
